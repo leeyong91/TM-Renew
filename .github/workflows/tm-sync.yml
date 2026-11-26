@@ -124,6 +124,42 @@ jobs:
       - name: 패키지 설치
         run: pip install requests
 
+      # 동기화가 끝나면 즉시 메일 발송 (TM 노션 등록은 이후 대기 시간이 지나야 시작)
+      #   필요한 Secrets: MAIL_USERNAME(Gmail 주소), MAIL_PASSWORD(앱 비밀번호), MAIL_TO(선택, 기본=MAIL_USERNAME)
+      #   Secrets 가 없으면 이 단계는 조용히 건너뜁니다.
+      - name: 동기화 완료 메일
+        continue-on-error: true
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          MAIL_TO:       ${{ secrets.MAIL_TO }}
+          SYNC_RESULT:   ${{ needs.sync.result }}
+          RUN_URL:       ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          import os, smtplib, time
+          from email.message import EmailMessage
+          u, pw = os.environ.get("MAIL_USERNAME"), os.environ.get("MAIL_PASSWORD")
+          if not (u and pw):
+              print("메일 Secrets 미설정 → 건너뜀"); raise SystemExit
+          res = os.environ.get("SYNC_RESULT", "")
+          ok = {"success": "✅ 성공", "failure": "❌ 실패", "skipped": "⏭ 건너뜀"}.get(res, res)
+          wait = os.environ.get("WAIT_MINUTES", "30")
+          fin = os.environ.get("FINISHED_AT", "")
+          when = ""
+          if fin.isdigit():
+              t = int(fin) + int(wait) * 60 if wait.isdigit() else int(fin)
+              when = time.strftime("%H:%M", time.localtime(t))
+          m = EmailMessage()
+          m["Subject"] = f"[TM] 일지 동기화 {ok} - TM 노션 등록 {when or '곧'} 예정"
+          m["From"] = u
+          m["To"] = os.environ.get("MAIL_TO") or u
+          m.set_content(f"동기화 결과: {ok}\nTM 노션 등록 예정: {when or '곧'} (동기화 종료 +{wait}분)\n\n실행 로그: {os.environ['RUN_URL']}\n")
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as sm:
+              sm.login(u, pw); sm.send_message(m)
+          print("메일 발송 완료")
+          PY
+
       - name: 동기화 종료 +${{ github.event_name == 'workflow_dispatch' && inputs.wait_minutes || '30' }}분까지 대기
         run: |
           if [ -z "$FINISHED_AT" ]; then
