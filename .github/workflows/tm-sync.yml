@@ -1,0 +1,183 @@
+name: 이전일지 동기화 → TM 노션 등록
+
+# ──────────────────────────────────────────────────────────────
+#  한국시간 05:43 / 17:43  : GS Shift Log '동기화' 버튼 클릭 (현재 근무)
+#  동기화 완료 +30분        : TM 3종(BCO2/BO2, BCO1/BO1, TGO/TO) → 노션 등록
+#  ※ cron 은 UTC 기준:  05:43 KST = 20:43 UTC(전날) / 17:43 KST = 08:43 UTC
+#  ※ 수동 실행: Actions 탭 → 이 워크플로우 → Run workflow
+# ──────────────────────────────────────────────────────────────
+on:
+  schedule:
+    - cron: "43 20 * * *"   # 05:43 KST
+    - cron: "43 8 * * *"    # 17:43 KST
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "동기화할 날짜 YYYY-MM-DD (비우면 현재 근무)"
+        required: false
+        default: ""
+      shift:
+        description: "근무 (비우면 현재 근무)"
+        type: choice
+        options: ["", "DS", "NS"]
+        default: ""
+      skip_sync:
+        description: "동기화 건너뛰고 TM 노션 등록만 (대기 없음)"
+        type: boolean
+        default: false
+      scripts:
+        description: "실행할 TM 스크립트"
+        type: choice
+        options: ["all", "bco2", "bco1", "tgo_to", "none"]
+        default: "all"
+      wait_minutes:
+        description: "동기화 후 대기 분 (기본 30)"
+        required: false
+        default: "30"
+
+# 같은 워크플로우가 겹쳐 돌지 않도록 (앞 실행이 끝난 뒤 순서대로)
+concurrency:
+  group: tm-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TZ: Asia/Seoul                 # TM 스크립트의 date.today() 를 한국시간 기준으로
+  PYTHONUNBUFFERED: "1"
+  TM_LOG_QUIET: "1"              # 공개 레포: 로그에 TM 내용·이름 숨김 (진행 단계/건수만)
+  SCRIPT_BCO2:  tm_bco2.py       # ← 레포의 실제 파일명에 맞게 수정
+  SCRIPT_BCO1:  tm_bco1.py
+  SCRIPT_TGO:   tm_tgo_to.py
+
+jobs:
+  # ═══════════════════════════════════════════════════════════
+  # 1) 동기화 버튼 클릭
+  # ═══════════════════════════════════════════════════════════
+  sync:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_sync }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      finished_at: ${{ steps.done.outputs.finished_at }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 패키지 설치
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: 동기화 버튼 클릭 (현재 근무)
+        id: run
+        env:
+          SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
+          IN_DATE:  ${{ github.event_name == 'workflow_dispatch' && inputs.date  || '' }}
+          IN_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.shift || '' }}
+        run: |
+          args=()
+          [ -n "$IN_DATE" ]  && args+=(--date  "$IN_DATE")
+          [ -n "$IN_SHIFT" ] && args+=(--shift "$IN_SHIFT")
+          python sync_legacy_shift.py "${args[@]}"
+
+      # 성공/실패와 상관없이 '동기화 종료 시각'을 기록 → TM 단계의 30분 대기 기준
+      - name: 동기화 종료 시각 기록
+        id: done
+        if: ${{ always() }}
+        run: echo "finished_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: 실패 화면 보관
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-failure
+          path: sync-failure.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # ═══════════════════════════════════════════════════════════
+  # 2) 동기화 종료 +30분 후 TM → 노션
+  #    (동기화가 실패해도 기존 일지 기준으로 TM 등록은 진행)
+  # ═══════════════════════════════════════════════════════════
+  tm:
+    needs: sync
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      FINISHED_AT:  ${{ needs.sync.outputs.finished_at }}
+      WAIT_MINUTES: ${{ github.event_name == 'workflow_dispatch' && inputs.wait_minutes || '30' }}
+      PICK:         ${{ github.event_name == 'workflow_dispatch' && inputs.scripts || 'all' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 패키지 설치
+        run: pip install requests
+
+      - name: 동기화 종료 +${{ github.event_name == 'workflow_dispatch' && inputs.wait_minutes || '30' }}분까지 대기
+        run: |
+          if [ -z "$FINISHED_AT" ]; then
+            echo "동기화 단계를 거치지 않았으므로 대기 없이 진행합니다."; exit 0
+          fi
+          case "$WAIT_MINUTES" in ''|*[!0-9]*) WAIT_MINUTES=30;; esac
+          target=$(( FINISHED_AT + WAIT_MINUTES * 60 ))
+          remain=$(( target - $(date +%s) ))
+          [ "$remain" -gt $(( WAIT_MINUTES * 60 )) ] && remain=$(( WAIT_MINUTES * 60 ))
+          if [ "$remain" -gt 0 ]; then
+            echo "동기화 종료 후 ${WAIT_MINUTES}분 → $(date -d @"$target" '+%H:%M:%S') 까지 ${remain}초 대기"
+            sleep "$remain"
+          else
+            echo "이미 ${WAIT_MINUTES}분이 지났습니다. 바로 진행합니다."
+          fi
+
+      # 처리 이력(캐시)을 실행 간에 유지 (러너는 매번 새로 만들어지므로)
+      - name: 처리 이력 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            processed_tm_bco2.json
+            processed_tm_bco1.json
+            processed_tm.json
+          key: tm-cache-${{ github.run_id }}
+          restore-keys: tm-cache-
+
+      - name: TM → 노션 (BCO2 / BO2)
+        if: ${{ !cancelled() && (env.PICK == 'all' || env.PICK == 'bco2') }}
+        env:
+          NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
+          SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
+        run: python "$SCRIPT_BCO2"
+
+      - name: TM → 노션 (BCO1 / BO1)
+        if: ${{ !cancelled() && (env.PICK == 'all' || env.PICK == 'bco1') }}
+        env:
+          NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
+          SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
+        run: python "$SCRIPT_BCO1"
+
+      - name: TM → 노션 (TGO / TO)
+        if: ${{ !cancelled() && (env.PICK == 'all' || env.PICK == 'tgo_to') }}
+        env:
+          NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
+          SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
+        run: python "$SCRIPT_TGO"
+
+      - name: 처리 이력 저장
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            processed_tm_bco2.json
+            processed_tm_bco1.json
+            processed_tm.json
+          key: tm-cache-${{ github.run_id }}
