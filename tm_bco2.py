@@ -351,6 +351,11 @@ def fetch_tm_records(auth_token: str) -> list[dict]:
 # 보직간 중복 제거 (같은 날짜 + 같은 근무조 안에서만, 서로 다른 보직끼리만)
 #   DS / NS 는 서로 비교하지 않음 → 같은 TM이라도 둘 다 등록
 # ─────────────────────────────────────────────
+def first_line(s: str) -> str:
+    """TM 첫째 줄 (줄바꿈 기준). 둘째 줄 이하는 보충설명으로 보고 동일 TM 판정에서 제외"""
+    return (s or "").strip().split("\n", 1)[0].strip()
+
+
 def dedupe_across_positions(records: list[dict]) -> list[dict]:
     print(f"[3/5] 보직간 중복 제거 (같은 날짜·같은 근무조 / 전체≥{FULL_THRESHOLD} & 핵심≥{RESIDUAL_THRESHOLD})")
 
@@ -370,6 +375,10 @@ def dedupe_across_positions(records: list[dict]) -> list[dict]:
                 if item["position"] == k["position"]:
                     continue
                 is_dup, sc = compare(item["content"], k["content"])
+                if not is_dup:                       # 첫째 줄만 비교 (같은 계열 보직: 둘째 줄 이하 보충설명은 달라도 동일 TM)
+                    is_dup, sc = compare(first_line(item["content"]), first_line(k["content"]))
+                    if is_dup:
+                        sc = sc[:2] + ("첫줄일치",)
                 if is_dup:
                     dup_idx, dup_sc = i, sc
                     break
@@ -378,6 +387,14 @@ def dedupe_across_positions(records: list[dict]) -> list[dict]:
                 kept.append(item)
             else:
                 existing_item = kept[dup_idx]
+                if len(item["content"]) > len(existing_item["content"]) and \
+                        first_line(item["content"]) != item["content"]:
+                    # 보충설명이 더 있는 쪽의 내용을 살리되, 보직은 상위 보직으로 맞춘다
+                    top = min(item["position"], existing_item["position"], key=lambda p: priority.get(p, 999))
+                    print(f"  🔄 보충설명 있는 내용 채택 ({existing_item['position']}/{item['position']}→{top}) {dup_sc}")
+                    kept[dup_idx] = {**item, "position": top}
+                    removed_count += 1
+                    continue
                 if priority.get(item["position"], 999) < priority.get(existing_item["position"], 999):
                     print(f"  🔄 {existing_item['position']}→{item['position']} 교체 {dup_sc}: {item['content'][:45]}")
                     kept[dup_idx] = item
