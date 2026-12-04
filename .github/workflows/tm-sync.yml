@@ -74,13 +74,24 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: 동기화 버튼 클릭 (현재 근무)
+      - name: 동기화 버튼 클릭 (예약 시각 기준 근무조)
         id: run
         env:
           SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
           IN_DATE:  ${{ github.event_name == 'workflow_dispatch' && inputs.date  || '' }}
           IN_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.shift || '' }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
+          # GitHub 예약 실행은 수십 분~수 시간 늦게 시작될 수 있으므로,
+          # '실제 시작 시각'이 아니라 '예약된 시각' 기준으로 대상 근무조를 고정한다.
+          #   05:43 예약(cron 43 20) → 어제 NS      17:43 예약(cron 43 8) → 오늘 DS
+          if [ -z "$IN_DATE" ] && [ -z "$IN_SHIFT" ]; then
+            case "$SCHEDULE" in
+              "43 20 * * *") IN_SHIFT=NS; IN_DATE=$(date -d 'yesterday' +%F) ;;
+              "43 8 * * *")  IN_SHIFT=DS; IN_DATE=$(date +%F) ;;
+            esac
+          fi
+          echo "동기화 대상: ${IN_DATE:-현재 근무} ${IN_SHIFT:-}"
           args=()
           [ -n "$IN_DATE" ]  && args+=(--date  "$IN_DATE")
           [ -n "$IN_SHIFT" ] && args+=(--shift "$IN_SHIFT")
