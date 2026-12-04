@@ -395,6 +395,12 @@ def dedupe_across_positions(records: list[dict]) -> list[dict]:
                     kept[dup_idx] = {**item, "position": top}
                     removed_count += 1
                     continue
+                if len(existing_item["content"]) > len(item["content"]) and \
+                        first_line(existing_item["content"]) != existing_item["content"]:
+                    top = min(item["position"], existing_item["position"], key=lambda p: priority.get(p, 999))
+                    kept[dup_idx] = {**existing_item, "position": top}   # 이미 보충설명 있는 쪽이 있으면 그 내용 유지
+                    removed_count += 1
+                    continue
                 if priority.get(item["position"], 999) < priority.get(existing_item["position"], 999):
                     print(f"  🔄 {existing_item['position']}→{item['position']} 교체 {dup_sc}: {item['content'][:45]}")
                     kept[dup_idx] = item
