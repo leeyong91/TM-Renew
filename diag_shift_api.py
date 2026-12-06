@@ -23,8 +23,19 @@ def legacy_probe(h):
         u = s if s.startswith("http") else "https://gs-shift-log.pages.dev/" + s.lstrip("/")
         rr = m._req("GET", u.replace("&amp;", "&"))
         if rr is None: continue
-        for mm in re.finditer(r'(ois-)?legacy-logs', rr.text):
+        for mm in []:
             a = max(0, mm.start()-250); _print(f"[JS] {s[:40]} …{rr.text[a:mm.end()+350]!r}")
+    for d in ("2025-12-31", "2026-01-01", "2026-03-10", "2026-06-30", "2026-07-15", "2026-07-25"):
+        for sh in ("DS", "NS"):
+            r = m._req("GET", f"{m.API_BASE}/legacy-logs", params={"date": d, "shift": sh}, headers=h)
+            j = r.json() if r is not None and r.status_code == 200 else {}
+            it = j.get("items") or []
+            _print(f"[레거시] {d} {sh} items={len(it)} roles={dict(Counter(i.get('role') for i in it))} status={dict(Counter(i.get('status') for i in it))}")
+            for i in it:
+                if i.get("role") in ("BCO2", "BO2"):
+                    ents = i.get("entries") or []
+                    _print(f"         {i.get('role')} entries={len(ents)} keys={sorted(ents[0].keys()) if ents else []} cats={dict(Counter(e.get('category') for e in ents))} tm={len(i.get('tmEntries') or [])} legacyPos={i.get('legacyPosition')}")
+    return
     for path in ("legacy-logs", "ois-legacy-logs"):
         for params in ({"date": "2026-03-10", "shift": "DS"}, {"date": "2026-03-10"}, {}):
             r = m._req("GET", f"{m.API_BASE}/{path}", params=params, headers=h)
