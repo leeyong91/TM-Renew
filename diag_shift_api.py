@@ -23,8 +23,12 @@ def legacy_probe(h):
         u = s if s.startswith("http") else "https://gs-shift-log.pages.dev/" + s.lstrip("/")
         rr = m._req("GET", u.replace("&amp;", "&"))
         if rr is None: continue
+        for mm in re.finditer(r'function\s+\w*[Ll]egacy\w*To\w*\(|function\s+\w*[Cc]onvertLegacy\w*\(', rr.text):
+            _print(f"[JS] {s[:30]} " + rr.text[mm.start():mm.start()+6000].replace("\n\n", "\n").replace("\n", " ⏎ "))
         for mm in []:
             a = max(0, mm.start()-250); _print(f"[JS] {s[:40]} …{rr.text[a:mm.end()+350]!r}")
+    if True:
+        return
     for d in ("2025-12-31", "2026-01-01", "2026-03-10", "2026-06-30", "2026-07-15", "2026-07-25"):
         for sh in ("DS", "NS"):
             r = m._req("GET", f"{m.API_BASE}/legacy-logs", params={"date": d, "shift": sh}, headers=h)
