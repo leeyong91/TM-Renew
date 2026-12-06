@@ -13,15 +13,16 @@ BCO2 / BO2 TM 1회성 백필 (기간 지정) → 노션 '#2 BLR Issue 현황'
 """
 import builtins
 import os
+import re
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 
 # tm_bco2 가 조용한 로그 모드에서 print 를 바꾸기 전에 원래 print 를 잡아 둔다 (건수 요약 출력용)
 _print = builtins.print
 
 import tm_bco2 as m  # noqa: E402
 
-START   = date.fromisoformat(os.environ.get("BACKFILL_START") or "2025-06-01")
+START   = date.fromisoformat(os.environ.get("BACKFILL_START") or "2026-01-01")
 END     = date.fromisoformat(os.environ.get("BACKFILL_END") or date.today().isoformat())
 DRY_RUN = os.environ.get("DRY_RUN", "1") == "1"
 
@@ -34,14 +35,82 @@ def _monthly(records):
 # ── 기간 바꾸기 ───────────────────────────────
 m.get_start_date = lambda: START
 
-_orig_fetch = m.fetch_tm_records
+# ── 이전 업무일지(legacy) ─────────────────────
+#   2026-07 이전 일지는 /api/shift-logs 에 없고 /api/legacy-logs 에만 있다.
+#   사이트 변환 규칙: 일반 보직 body index 1 = 'TM 발행 내역' (한 칸에 여러 건이 줄바꿈으로 들어 있음)
+#   → 같은 날짜·근무조에 신규 일지(BCO2/BO2)가 있으면 신규 일지를, 없으면 이전 일지를 쓴다.
+LEGACY_STATUSES = {"결재완료", "결재요청", "작성중", "임시저장"}
+EMPTY_RE  = re.compile(r'^[\s\-–—.·:]*(없음|특이사항\s*없음|해당\s*없음|무|none|n/?a)?[\s\-–—.·:]*$', re.I)
+NUM_RE    = re.compile(r'^\s*\d+\s*[.)]\s*')
+CONT_RE   = re.compile(r'^\s*[-–—·*>※ㄴ→]')
+
+
+def split_legacy_tm(text: str) -> list:
+    """'1. A\n- 보충\n2. B' → ['1. A\n- 보충', '2. B'].  번호가 없으면 '-'로 시작하지 않는 줄마다 1건"""
+    lines = [ln.rstrip() for ln in (text or "").replace("\r", "").split("\n") if ln.strip()]
+    numbered = any(NUM_RE.match(ln) for ln in lines)
+    items = []
+    for ln in lines:
+        new_item = NUM_RE.match(ln) if numbered else not CONT_RE.match(ln)
+        if new_item or not items:
+            items.append(ln.strip())
+        else:
+            items[-1] += "\n" + ln.strip()
+    return [t for t in items if not EMPTY_RE.match(t) and not EMPTY_RE.match(NUM_RE.sub("", t))]
+
+
+def fetch_with_legacy(token):
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    records, src = [], Counter()
+    _print(f"[백필] 일지 수집 {START} ~ {END} (신규 일지 우선, 없으면 이전 일지)")
+    cur = START
+    while cur <= END:
+        ds = cur.isoformat()
+        for shift in ("DS", "NS"):
+            got_new, recs = False, []
+            r = m._req("GET", f"{m.API_BASE}/shift-logs", params={"date": ds, "shift": shift}, headers=headers)
+            if r is not None and r.status_code == 200 and r.json().get("ok"):
+                for log in r.json().get("logs", []):
+                    role = log.get("role", "")
+                    if role not in m.TARGET_POSITIONS:
+                        continue
+                    got_new = True
+                    if log.get("status") not in m.ALLOWED_STATUSES:
+                        continue
+                    tms = log.get("tmEntries") or [e for e in log.get("entries", []) if e.get("category") == "TM 발행"]
+                    for e in tms:
+                        c = (e.get("content") or "").strip()
+                        if not c:
+                            continue
+                        tag = (e.get("tag") or "").strip()
+                        recs.append({"date": log.get("date", ds), "content": f"[{tag}] {c}" if tag and tag not in c else c,
+                                     "position": role, "shift": shift})
+            if got_new:
+                src["신규"] += 1
+            else:
+                r = m._req("GET", f"{m.API_BASE}/legacy-logs", params={"date": ds, "shift": shift}, headers=headers)
+                if r is not None and r.status_code == 200:
+                    for it in (r.json().get("items") or []):
+                        role = it.get("role", "")
+                        if role not in m.TARGET_POSITIONS or it.get("status") not in LEGACY_STATUSES:
+                            continue
+                        for e in it.get("entries") or []:
+                            if e.get("index") != 1:
+                                continue
+                            for c in split_legacy_tm(e.get("content") or ""):
+                                recs.append({"date": (it.get("date") or ds)[:10], "content": c,
+                                             "position": role, "shift": shift})
+                    src["이전"] += 1
+                else:
+                    src["실패"] += 1
+            records += recs
+        cur += timedelta(days=1)
+    _print(f"[백필] 근무조 출처 {dict(src)} | 크롤링 {len(records)}건 | 월별 {_monthly(records)}")
+    return records
 
 
 def fetch_in_range(token):
-    recs = _orig_fetch(token)
-    recs = [r for r in recs if START.isoformat() <= r["date"][:10] <= END.isoformat()]
-    _print(f"[백필] 크롤링(기간 내) {len(recs)}건 | 월별 {_monthly(recs)}")
-    return recs
+    return fetch_with_legacy(token)
 
 
 m.fetch_tm_records = fetch_in_range

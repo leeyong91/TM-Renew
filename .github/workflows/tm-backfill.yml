@@ -17,7 +17,7 @@ on:
       start:
         description: "시작일 YYYY-MM-DD"
         required: true
-        default: "2025-06-01"
+        default: "2026-01-01"
       end:
         description: "종료일 YYYY-MM-DD (비우면 오늘)"
         required: false
