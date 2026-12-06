@@ -79,6 +79,7 @@ jobs:
           NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
           SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
           DIAG_DATES:     ${{ inputs.start }}
+          DIAG_LEGACY_ONLY: "1"
         run: python diag_shift_api.py
 
       - name: 노션 중복 정리 (휴지통 이동, 30일 내 복구 가능)

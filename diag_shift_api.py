@@ -6,9 +6,38 @@ import tm_bco2 as m
 
 DATES = (os.environ.get("DIAG_DATES") or "2026-01-05,2026-03-10,2026-06-15,2026-07-20,2026-08-10").split(",")
 
+def struct(o, depth=0):
+    """값 대신 구조(키·타입·길이)만"""
+    if depth > 3: return "…"
+    if isinstance(o, dict): return {k: struct(v, depth+1) for k, v in list(o.items())[:40]}
+    if isinstance(o, list): return [f"list[{len(o)}]"] + ([struct(o[0], depth+1)] if o else [])
+    if isinstance(o, str): return f"str{len(o)}"
+    return type(o).__name__
+
+def legacy_probe(h):
+    import requests
+    r = m._req("GET", "https://gs-shift-log.pages.dev/")
+    srcs = re.findall(r'(?:src|href)="([^"]+\.js[^"]*)"', r.text) if r is not None else []
+    for s in srcs:
+        if "cdn." in s: continue
+        u = s if s.startswith("http") else "https://gs-shift-log.pages.dev/" + s.lstrip("/")
+        rr = m._req("GET", u.replace("&amp;", "&"))
+        if rr is None: continue
+        for mm in re.finditer(r'(ois-)?legacy-logs', rr.text):
+            a = max(0, mm.start()-250); _print(f"[JS] {s[:40]} …{rr.text[a:mm.end()+350]!r}")
+    for path in ("legacy-logs", "ois-legacy-logs"):
+        for params in ({"date": "2026-03-10", "shift": "DS"}, {"date": "2026-03-10"}, {}):
+            r = m._req("GET", f"{m.API_BASE}/{path}", params=params, headers=h)
+            if r is None: _print(f"[진단] {path} {params} 응답 없음"); continue
+            try: j = r.json()
+            except Exception: _print(f"[진단] {path} {params} HTTP {r.status_code} 비JSON {len(r.text)}"); continue
+            _print(f"[진단] {path} {params} HTTP {r.status_code} 구조={json.dumps(struct(j), ensure_ascii=False)[:1500]}")
+
 def main():
     tok = m.get_auth_token()
     h = {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
+    legacy_probe(h)
+    if os.environ.get("DIAG_LEGACY_ONLY") == "1": return
     for d in DATES:
         for sh in ("DS", "NS"):
             r = m._req("GET", f"{m.API_BASE}/shift-logs", params={"date": d, "shift": sh}, headers=h)
