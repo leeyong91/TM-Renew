@@ -1,0 +1,79 @@
+name: BCO2/BO2 TM 백필 (1회성, 수동)
+
+# ──────────────────────────────────────────────────────────────
+#  기간을 지정해 BCO2/BO2 TM 을 노션 '#2 BLR Issue 현황'에 한 번에 등록
+#  - 수동 실행 전용 (예약 없음). 정기 실행(tm-sync.yml)에는 영향 없음
+#  - 먼저 dry_run=true 로 건수 확인 → dry_run=false 로 실제 입력
+#  - 정기 실행과 같은 대기열(tm-sync)을 써서 동시에 돌지 않음
+# ──────────────────────────────────────────────────────────────
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "시작일 YYYY-MM-DD"
+        required: true
+        default: "2025-06-01"
+      end:
+        description: "종료일 YYYY-MM-DD (비우면 오늘)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Dry-run (노션에 쓰지 않고 건수만 확인)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: tm-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TZ: Asia/Seoul
+  PYTHONUNBUFFERED: "1"
+  TM_LOG_QUIET: "1"              # 공개 레포: 로그에 TM 내용·이름 숨김 (건수만)
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 패키지 설치
+        run: pip install requests
+
+      - name: 처리 이력 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            processed_tm_bco2.json
+            processed_tm_bco1.json
+            processed_tm.json
+          key: tm-cache-${{ github.run_id }}
+          restore-keys: tm-cache-
+
+      - name: 백필 실행
+        env:
+          NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
+          SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
+          BACKFILL_START: ${{ inputs.start }}
+          BACKFILL_END:   ${{ inputs.end }}
+          DRY_RUN:        ${{ inputs.dry_run && '1' || '0' }}
+        run: python backfill_bco2.py
+
+      # 실제 입력일 때만 처리 이력 저장 → 이후 정기 실행이 이어받음
+      - name: 처리 이력 저장
+        if: ${{ !cancelled() && !inputs.dry_run }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            processed_tm_bco2.json
+            processed_tm_bco1.json
+            processed_tm.json
+          key: tm-cache-${{ github.run_id }}
