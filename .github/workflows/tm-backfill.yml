@@ -1,4 +1,4 @@
-name: BCO2/BO2 TM 백필 (1회성, 수동)
+name: BCO2/BO2 TM 백필·중복 정리 (1회성, 수동)
 
 # ──────────────────────────────────────────────────────────────
 #  기간을 지정해 BCO2/BO2 TM 을 노션 '#2 BLR Issue 현황'에 한 번에 등록
@@ -9,6 +9,11 @@ name: BCO2/BO2 TM 백필 (1회성, 수동)
 on:
   workflow_dispatch:
     inputs:
+      task:
+        description: "작업 (backfill: 기간 TM 등록 / cleanup: 노션 중복 정리)"
+        type: choice
+        options: ["backfill", "cleanup"]
+        default: "backfill"
       start:
         description: "시작일 YYYY-MM-DD"
         required: true
@@ -18,7 +23,7 @@ on:
         required: false
         default: ""
       dry_run:
-        description: "Dry-run (노션에 쓰지 않고 건수만 확인)"
+        description: "Dry-run (노션에 쓰거나 지우지 않고 건수만 확인)"
         type: boolean
         default: true
 
@@ -59,6 +64,7 @@ jobs:
           restore-keys: tm-cache-
 
       - name: 백필 실행
+        if: ${{ inputs.task == 'backfill' }}
         env:
           NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
           SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
@@ -67,9 +73,17 @@ jobs:
           DRY_RUN:        ${{ inputs.dry_run && '1' || '0' }}
         run: python backfill_bco2.py
 
+      - name: 노션 중복 정리 (휴지통 이동, 30일 내 복구 가능)
+        if: ${{ inputs.task == 'cleanup' }}
+        env:
+          NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
+          SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
+          DRY_RUN:        ${{ inputs.dry_run && '1' || '0' }}
+        run: python cleanup_dupes_bco2.py
+
       # 실제 입력일 때만 처리 이력 저장 → 이후 정기 실행이 이어받음
       - name: 처리 이력 저장
-        if: ${{ !cancelled() && !inputs.dry_run }}
+        if: ${{ !cancelled() && !inputs.dry_run && inputs.task == 'backfill' }}
         uses: actions/cache/save@v4
         with:
           path: |
