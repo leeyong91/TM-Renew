@@ -28,7 +28,7 @@ on:
         default: true
 
 concurrency:
-  group: tm-sync
+  group: ${{ inputs.task == 'diagnose' && 'tm-diag' || 'tm-sync' }}
   cancel-in-progress: false
 
 permissions:
