@@ -42,7 +42,7 @@ on:
 
 # 같은 워크플로우가 겹쳐 돌지 않도록 (앞 실행이 끝난 뒤 순서대로)
 concurrency:
-  group: tm-sync
+  group: tm-login-diag
   cancel-in-progress: false
 
 permissions:
@@ -80,46 +80,11 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      # 지난 실행에서 동기화하지 못한 근무 목록
-      - name: 미완료 목록 복원
-        uses: actions/cache/restore@v4
-        with:
-          path: pending_sync.json
-          key: pending-sync-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: pending-sync-
-
-      # 대상 근무는 '실제 시작 시각'이 아니라 '예약된 시각' 기준 (sync_with_retry.py 참고)
-      - name: 동기화 버튼 클릭 (실패분 재시도 → 이번 근무)
-        id: run
+      - name: 로그인 진단
+        id: done
         env:
           SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
-          IN_DATE:  ${{ github.event_name == 'workflow_dispatch' && inputs.date  || '' }}
-          IN_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.shift || '' }}
-          IN_RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.retry || '' }}
-          SCHEDULE: ${{ github.event.schedule }}
-        run: python sync_with_retry.py
-
-      - name: 미완료 목록 저장
-        if: ${{ always() && hashFiles('pending_sync.json') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: pending_sync.json
-          key: pending-sync-${{ github.run_id }}-${{ github.run_attempt }}
-
-      # 성공/실패와 상관없이 '동기화 종료 시각'을 기록 → TM 단계의 30분 대기 기준
-      - name: 동기화 종료 시각 기록
-        id: done
-        if: ${{ always() }}
-        run: echo "finished_at=$(date +%s)" >> "$GITHUB_OUTPUT"
-
-      - name: 실패 화면 보관
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: sync-failure
-          path: sync-failure*.png
-          if-no-files-found: ignore
-          retention-days: 3
+        run: python diag_login.py
 
   # ═══════════════════════════════════════════════════════════
   # 2) 동기화 종료 +30분 후 TM → 노션
@@ -127,7 +92,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════
   tm:
     needs: sync
-    if: ${{ !cancelled() }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
