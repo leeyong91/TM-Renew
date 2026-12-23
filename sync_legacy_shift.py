@@ -74,6 +74,24 @@ def log(msg):
     print(f"[{datetime.now(KST):%H:%M:%S}] {msg}", flush=True)
 
 
+def submit_login(page, tries=8):
+    """사번·비밀번호를 넣고 로그인 요청이 실제로 나갈 때까지 반복한다.
+
+    사이트는 로고 설정(/api/brand-settings) 응답을 받은 뒤 로그인 칸을 비운다.
+    그 전에 입력하면 값이 지워지고, 빈 필수 칸 때문에 로그인 버튼을 눌러도 요청이 나가지 않는다.
+    """
+    for n in range(1, tries + 1):
+        page.fill("#loginEmployeeId", ACCOUNT_ID)
+        page.fill("#loginPassword", PASSWORD)
+        try:
+            with page.expect_request(lambda r: "/api/login" in r.url and r.method == "POST", timeout=5_000):
+                page.click("#loginForm button[type=submit]")
+            return
+        except PWTimeout:
+            log(f"로그인 요청이 나가지 않아 다시 입력합니다 ({n}/{tries})")
+    raise SyncError("로그인 요청을 보내지 못했습니다")
+
+
 def run_once(pw, work_date, shift, roles, timeout_s):
     launch_kw = {"headless": True}
     if os.environ.get("PW_CHROME_PATH"):
@@ -113,9 +131,7 @@ def run_once(pw, work_date, shift, roles, timeout_s):
 
         if page.locator("#loginForm").is_visible():
             log(f"로그인 중 (사번 {ACCOUNT_ID})")
-            page.fill("#loginEmployeeId", ACCOUNT_ID)
-            page.fill("#loginPassword", PASSWORD)
-            page.click("#loginForm button[type=submit]")
+            submit_login(page)
             page.wait_for_function(
                 """() => {
                     const b = document.getElementById('syncCurrentLegacyShiftButton');
