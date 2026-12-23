@@ -1,9 +1,10 @@
 name: 이전일지 동기화 → TM 노션 등록
 
 # ──────────────────────────────────────────────────────────────
-#  한국시간 05:43 / 17:43  : GS Shift Log '동기화' 버튼 클릭 (현재 근무)
+#  한국시간 05:53 / 17:53  : GS Shift Log '동기화' 버튼 클릭 (전날 N/S / 당일 D/S)
+#                            지난번에 실패한 근무가 있으면 그것부터 다시 동기화
 #  동기화 완료 +30분        : TM 3종(BCO2/BO2, BCO1/BO1, TGO/TO) → 노션 등록
-#  ※ cron 은 UTC 기준:  05:43 KST = 20:43 UTC(전날) / 17:43 KST = 08:43 UTC
+#  ※ cron 은 UTC 기준:  05:53 KST = 20:53 UTC(전날) / 17:53 KST = 08:53 UTC
 #  ※ 수동 실행: Actions 탭 → 이 워크플로우 → Run workflow
 # ──────────────────────────────────────────────────────────────
 on:
@@ -20,6 +21,10 @@ on:
         description: "근무 (비우면 현재 근무)"
         type: choice
         options: ["", "DS", "NS"]
+        default: ""
+      retry:
+        description: "다시 동기화할 근무 목록 (예: 2026-12-21:DS,2026-12-22:DS)"
+        required: false
         default: ""
       skip_sync:
         description: "동기화 건너뛰고 TM 노션 등록만 (대기 없음)"
@@ -58,8 +63,9 @@ jobs:
   sync:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_sync }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60            # 실패분 재시도까지 포함
     outputs:
+      detail: ${{ steps.run.outputs.detail }}
       finished_at: ${{ steps.done.outputs.finished_at }}
     steps:
       - uses: actions/checkout@v4
@@ -74,28 +80,31 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: 동기화 버튼 클릭 (예약 시각 기준 근무조)
+      # 지난 실행에서 동기화하지 못한 근무 목록
+      - name: 미완료 목록 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: pending_sync.json
+          key: pending-sync-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pending-sync-
+
+      # 대상 근무는 '실제 시작 시각'이 아니라 '예약된 시각' 기준 (sync_with_retry.py 참고)
+      - name: 동기화 버튼 클릭 (실패분 재시도 → 이번 근무)
         id: run
         env:
           SHIFT_PASSWORD: ${{ secrets.SHIFT_PASSWORD }}
           IN_DATE:  ${{ github.event_name == 'workflow_dispatch' && inputs.date  || '' }}
           IN_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.shift || '' }}
+          IN_RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.retry || '' }}
           SCHEDULE: ${{ github.event.schedule }}
-        run: |
-          # GitHub 예약 실행은 수십 분~수 시간 늦게 시작될 수 있으므로,
-          # '실제 시작 시각'이 아니라 '예약된 시각' 기준으로 대상 근무조를 고정한다.
-          #   cron 시(UTC)로 판정 (분은 바꿔도 됨):  20시 UTC(=05시대 KST) → 어제 NS,  8시 UTC(=17시대 KST) → 오늘 DS
-          if [ -z "$IN_DATE" ] && [ -z "$IN_SHIFT" ]; then
-            case "$SCHEDULE" in
-              [0-9]*" 20 * * *") IN_SHIFT=NS; IN_DATE=$(date -d 'yesterday' +%F) ;;
-              [0-9]*" 8 * * *")  IN_SHIFT=DS; IN_DATE=$(date +%F) ;;
-            esac
-          fi
-          echo "동기화 대상: ${IN_DATE:-현재 근무} ${IN_SHIFT:-}"
-          args=()
-          [ -n "$IN_DATE" ]  && args+=(--date  "$IN_DATE")
-          [ -n "$IN_SHIFT" ] && args+=(--shift "$IN_SHIFT")
-          python sync_legacy_shift.py "${args[@]}"
+        run: python sync_with_retry.py
+
+      - name: 미완료 목록 저장
+        if: ${{ always() && hashFiles('pending_sync.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: pending_sync.json
+          key: pending-sync-${{ github.run_id }}-${{ github.run_attempt }}
 
       # 성공/실패와 상관없이 '동기화 종료 시각'을 기록 → TM 단계의 30분 대기 기준
       - name: 동기화 종료 시각 기록
@@ -108,7 +117,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sync-failure
-          path: sync-failure.png
+          path: sync-failure*.png
           if-no-files-found: ignore
           retention-days: 3
 
@@ -145,6 +154,7 @@ jobs:
           MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
           MAIL_TO:       ${{ secrets.MAIL_TO }}
           SYNC_RESULT:   ${{ needs.sync.result }}
+          SYNC_DETAIL:   ${{ needs.sync.outputs.detail }}
           RUN_URL:       ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python - <<'PY'
@@ -155,6 +165,9 @@ jobs:
               print("메일 Secrets 미설정 → 건너뜀"); raise SystemExit
           res = os.environ.get("SYNC_RESULT", "")
           ok = {"success": "✅ 성공", "failure": "❌ 실패", "skipped": "⏭ 건너뜀"}.get(res, res)
+          detail = os.environ.get("SYNC_DETAIL", "").strip()
+          if res == "failure" and "✅" in detail:
+              ok = "⚠️ 일부 실패"
           wait = os.environ.get("WAIT_MINUTES", "30")
           fin = os.environ.get("FINISHED_AT", "")
           when = ""
@@ -165,7 +178,7 @@ jobs:
           m["Subject"] = f"[TM] 일지 동기화 {ok} - TM 노션 등록 {when or '곧'} 예정"
           m["From"] = u
           m["To"] = os.environ.get("MAIL_TO") or u
-          m.set_content(f"동기화 결과: {ok}\nTM 노션 등록 예정: {when or '곧'} (동기화 종료 +{wait}분)\n\n실행 로그: {os.environ['RUN_URL']}\n")
+          m.set_content(f"동기화 결과: {ok}\n{detail}\n\nTM 노션 등록 예정: {when or '곧'} (동기화 종료 +{wait}분)\n\n실행 로그: {os.environ['RUN_URL']}\n")
           with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as sm:
               sm.login(u, pw); sm.send_message(m)
           print("메일 발송 완료")
