@@ -11,6 +11,7 @@
 
 환경변수 (모두 선택)
   SCHEDULE   예약 cron 문자열 (예약 실행일 때만)
+  SLOT       외부 예약 서비스 호출일 때: morning(전날 NS) / evening(당일 DS)
   IN_DATE, IN_SHIFT   수동 실행 대상
   IN_RETRY   수동 실행: 다시 동기화할 근무 목록  예) 2026-12-21:DS,2026-12-22:DS
 종료 코드: 0 모두 성공 / 1 하나라도 실패
@@ -22,6 +23,9 @@ from zoneinfo import ZoneInfo
 KST          = ZoneInfo("Asia/Seoul")
 PENDING_FILE = os.environ.get("PENDING_FILE", "pending_sync.json")
 MAX_RETRY    = 4      # 한 번 실행에서 재시도할 최대 근무 수 (나머지는 다음 실행으로)
+# 외부 호출의 기준 시각(UTC). 실제 호출보다 넉넉히 이르게 잡아, 호출 시각을 조금 바꿔도 같은 날짜로 잡힌다.
+SLOT_CRON    = {"morning": "0 19 * * *",    # 04:00 KST
+                "evening": "0 7 * * *"}     # 16:00 KST
 KEY_RE       = re.compile(r"\d{4}-\d{2}-\d{2}:(DS|NS)")
 
 
@@ -76,7 +80,7 @@ def run_sync(key):
 
 def plan(env, pending, now):
     """(먼저 재시도할 근무들, 이번 근무 또는 None)"""
-    schedule = env.get("SCHEDULE", "").strip()
+    schedule = env.get("SCHEDULE", "").strip() or SLOT_CRON.get(env.get("SLOT", "").strip(), "")
     if schedule:
         target = scheduled_target(schedule, now)
         return [k for k in sorted(pending) if k != target][:MAX_RETRY], target

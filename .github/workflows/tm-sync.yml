@@ -5,6 +5,7 @@ name: 이전일지 동기화 → TM 노션 등록
 #                            지난번에 실패한 근무가 있으면 그것부터 다시 동기화
 #  동기화 완료 +30분        : TM 3종(BCO2/BO2, BCO1/BO1, TGO/TO) → 노션 등록
 #  ※ cron 은 UTC 기준:  05:37 KST = 20:37 UTC(전날) / 17:37 KST = 08:37 UTC
+#  ※ 정시 실행은 외부 예약 서비스(cron-job.org)가 slot=morning/evening 으로 호출하고, 위 예약은 예비용
 #  ※ 수동 실행: Actions 탭 → 이 워크플로우 → Run workflow
 # ──────────────────────────────────────────────────────────────
 on:
@@ -13,6 +14,11 @@ on:
     - cron: "37 8 * * *"    # 17:37 KST
   workflow_dispatch:
     inputs:
+      slot:
+        description: "외부 예약 호출용 (morning: 실패분+전날 N/S, evening: 실패분+당일 D/S)"
+        type: choice
+        options: ["", "morning", "evening"]
+        default: ""
       date:
         description: "동기화할 날짜 YYYY-MM-DD (비우면 현재 근무)"
         required: false
@@ -97,6 +103,7 @@ jobs:
           IN_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.shift || '' }}
           IN_RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.retry || '' }}
           SCHEDULE: ${{ github.event.schedule }}
+          SLOT:     ${{ github.event_name == 'workflow_dispatch' && inputs.slot || '' }}
         run: python sync_with_retry.py
 
       - name: 미완료 목록 저장
