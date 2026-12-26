@@ -7,10 +7,9 @@
   성공한 근무는 목록에서 지우고, 실패한 근무는 다음 실행 때 다시 시도한다.
 
 예약 실행의 대상 근무는 '실제 시작 시각'이 아니라 '예약된 시각'으로 정한다 (자정을 넘겨 시작해도 동일).
-  오전(05:37 KST) 예약 → 예약일 전날 NS / 오후(17:37 KST) 예약 → 예약일 DS
+  오전(slot=morning) → 전날 NS / 오후(slot=evening) → 당일 DS
 
 환경변수 (모두 선택)
-  SCHEDULE   예약 cron 문자열 (예약 실행일 때만)
   SLOT       외부 예약 서비스 호출일 때: morning(전날 NS) / evening(당일 DS)
   IN_DATE, IN_SHIFT   수동 실행 대상
   IN_RETRY   수동 실행: 다시 동기화할 근무 목록  예) 2026-12-21:DS,2026-12-22:DS
@@ -80,7 +79,7 @@ def run_sync(key):
 
 def plan(env, pending, now):
     """(먼저 재시도할 근무들, 이번 근무 또는 None)"""
-    schedule = env.get("SCHEDULE", "").strip() or SLOT_CRON.get(env.get("SLOT", "").strip(), "")
+    schedule = SLOT_CRON.get(env.get("SLOT", "").strip(), "")
     if schedule:
         target = scheduled_target(schedule, now)
         return [k for k in sorted(pending) if k != target][:MAX_RETRY], target

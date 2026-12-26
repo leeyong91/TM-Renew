@@ -1,17 +1,14 @@
 name: 이전일지 동기화 → TM 노션 등록
 
 # ──────────────────────────────────────────────────────────────
-#  한국시간 05:37 / 17:37  : GS Shift Log '동기화' 버튼 클릭 (전날 N/S / 당일 D/S)
+#  한국시간 06:50 / 18:50  : GS Shift Log '동기화' 버튼 클릭 (전날 N/S / 당일 D/S)
 #                            지난번에 실패한 근무가 있으면 그것부터 다시 동기화
 #  동기화 완료 +30분        : TM 3종(BCO2/BO2, BCO1/BO1, TGO/TO) → 노션 등록
-#  ※ cron 은 UTC 기준:  05:37 KST = 20:37 UTC(전날) / 17:37 KST = 08:37 UTC
-#  ※ 정시 실행은 외부 예약 서비스(cron-job.org)가 slot=morning/evening 으로 호출하고, 위 예약은 예비용
+#  ※ 예약은 외부 서비스(cron-job.org)가 slot=morning/evening 으로 호출한다. 시각 변경도 그곳에서 한다.
+#     GitHub 자체 예약(schedule)은 몇 시간씩 늦고 메일이 중복돼 사용하지 않는다.
 #  ※ 수동 실행: Actions 탭 → 이 워크플로우 → Run workflow
 # ──────────────────────────────────────────────────────────────
 on:
-  schedule:
-    - cron: "37 20 * * *"   # 05:37 KST
-    - cron: "37 8 * * *"    # 17:37 KST
   workflow_dispatch:
     inputs:
       slot:
@@ -102,7 +99,6 @@ jobs:
           IN_DATE:  ${{ github.event_name == 'workflow_dispatch' && inputs.date  || '' }}
           IN_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.shift || '' }}
           IN_RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.retry || '' }}
-          SCHEDULE: ${{ github.event.schedule }}
           SLOT:     ${{ github.event_name == 'workflow_dispatch' && inputs.slot || '' }}
         run: python sync_with_retry.py
 
