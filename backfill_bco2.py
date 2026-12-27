@@ -103,7 +103,8 @@ def fetch_with_legacy(token):
                     src["이전"] += 1
                 else:
                     src["실패"] += 1
-            records += recs
+            for rec in recs:
+                records += m.split_record(rec)      # 설비태그로 시작하는 줄은 별도 TM
         cur += timedelta(days=1)
     _print(f"[백필] 근무조 출처 {dict(src)} | 크롤링 {len(records)}건 | 월별 {_monthly(records)}")
     return records

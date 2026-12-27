@@ -221,6 +221,55 @@ def _legacy_key(r: dict) -> str:
 
 
 # ─────────────────────────────────────────────
+# 한 칸에 줄만 바꿔 쓴 여러 TM 분리
+#   '[104HT21AA101] ...\n[104HT21AA201] ...' → 2건
+#   - 설비태그로 시작하는 줄부터 새 TM. 태그 없는 줄('- 임시조치' 등)은 바로 위 TM의 보충설명
+#   - '- [LBG51AB001] ...' 처럼 글머리표 뒤에 태그가 오는 줄은 보충설명으로 본다
+#   - [금일완료] [BM발행] 같은 메모는 설비태그가 아니므로 나누지 않는다
+# ─────────────────────────────────────────────
+LINE_NUM_RE  = re.compile(r'^\s*(?:\d{1,2}\s*[.),]\s*)?')
+LINE_NOTE_RE = re.compile(r'^(?:[\[(<][^\[\]()<>]*[가-힣][^\[\]()<>]*[\])>]\s*)+')     # 태그 앞의 [재발행] (정지중) 등
+LINE_TAG_RE  = re.compile(r'^[\[(]\s*([^\[\]()\n]{2,60}?)\s*[\])]')
+
+
+def _strip_line_tag(line: str):
+    """줄 맨 앞이 설비태그면 태그를 뗀 나머지 글을, 아니면 None 반환"""
+    s = LINE_NOTE_RE.sub('', LINE_NUM_RE.sub('', line, count=1))
+    m = LINE_TAG_RE.match(s)
+    if m:
+        parts = [p for p in re.split(r'[,\s~&]+', m.group(1)) if p]      # [104HT21AA101, 102] 처럼 여러 개도 인정
+        if parts and _is_code(parts[0]) and all(re.fullmatch(r'[A-Z0-9\-_/.]+', p) for p in parts):
+            return s[m.end():].strip()
+        return None
+    m = BARE_CODE_RE.match(s)
+    return s[m.end():].strip() if m else None
+
+
+def split_tm(content: str) -> list[str]:
+    items, open_tag = [], False          # open_tag: 지금 TM에 아직 태그만 있고 본문이 없음
+    for line in (content or "").strip().splitlines():
+        body = _strip_line_tag(line)
+        if not items or (body is not None and not open_tag):
+            items.append(line.strip())
+            open_tag = body == ""
+        else:
+            items[-1] += "\n" + line.rstrip()
+            open_tag = open_tag and body == ""
+    if open_tag and len(items) > 1:      # 본문 없이 태그만 남은 마지막 줄은 윗줄에 붙인다
+        last = items.pop()
+        items[-1] += "\n" + last
+    return [t.strip() for t in items]
+
+
+def split_record(r: dict) -> list[dict]:
+    """TM 1건 → 설비태그별 여러 건. merged_key: 나누기 전 내용의 캐시 키 (예전에 합쳐서 등록한 건 재입력 방지)"""
+    parts = split_tm(r["content"])
+    if len(parts) < 2:
+        return [r]
+    return [{**r, "content": p, "merged_key": make_key(r)} for p in parts]
+
+
+# ─────────────────────────────────────────────
 # 로컬 캐시
 # ─────────────────────────────────────────────
 CACHE_VERSION = 2   # 올리면 기존 캐시를 한 번 버리고 새로 시작 (잘못 기록된 캐시 초기화용)
@@ -338,9 +387,10 @@ def fetch_tm_records(auth_token: str) -> list[dict]:
                         continue
                     tag = (entry.get("tag") or "").strip()
                     full_content = f"[{tag}] {content}" if (tag and tag not in content) else content
-                    records.append({"date": item_date, "content": full_content,
-                                    "position": role, "shift": shift})
-                    print(f"  📋 {item_date} [{shift}/{role}] {full_content[:60]}")
+                    for rec in split_record({"date": item_date, "content": full_content,
+                                             "position": role, "shift": shift}):
+                        records.append(rec)
+                        print(f"  📋 {item_date} [{shift}/{role}] {rec['content'][:60]}")
         cur += timedelta(days=1)
 
     print(f"  크롤링 완료: {len(records)}건")
@@ -423,7 +473,7 @@ def filter_new_records(records: list[dict], existing: list[dict], cache: set) ->
 
     pool: dict[str, list[str]] = {}
     for e in existing:
-        pool.setdefault(e["date"], []).append(e["content"])
+        pool.setdefault(e["date"], []).extend(split_tm(e["content"]))   # 예전에 합쳐서 등록된 항목도 태그별로 비교
 
     order = {"DS": 0, "NS": 1}
     ordered = sorted(records, key=lambda r: (r["date"][:10], order.get(r["shift"], 9),
@@ -454,7 +504,7 @@ def filter_new_records(records: list[dict], existing: list[dict], cache: set) ->
             continue
 
         # 2) 로컬 캐시 (노션에서 지웠거나 고친 건 재입력 방지)
-        if key in cache:
+        if key in cache or r.get("merged_key") in cache:
             print(f"  ⏭ 캐시 처리완료: {label}")
             skip += 1
             continue
