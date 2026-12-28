@@ -12,7 +12,7 @@ on:
       task:
         description: "작업 (backfill: 기간 TM 등록 / cleanup: 노션 중복 정리)"
         type: choice
-        options: ["backfill", "cleanup", "diagnose"]
+        options: ["backfill", "cleanup", "diagnose", "trash"]
         default: "backfill"
       start:
         description: "시작일 YYYY-MM-DD"
@@ -81,6 +81,12 @@ jobs:
           DIAG_DATES:     ${{ inputs.start }}
           DIAG_LEGACY_ONLY: "1"
         run: python diag_shift_api.py
+
+      - name: 노션 휴지통 조회 (읽기 전용)
+        if: ${{ inputs.task == 'trash' }}
+        env:
+          NOTION_TOKEN:   ${{ secrets.NOTION_TOKEN }}
+        run: python trash_check.py
 
       - name: 노션 중복 정리 (휴지통 이동, 30일 내 복구 가능)
         if: ${{ inputs.task == 'cleanup' }}
